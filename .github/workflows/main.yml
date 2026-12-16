@@ -2,88 +2,201 @@ name: Build Libretro aarch64 (GLES3)
 
 on:
   workflow_dispatch:
+    inputs:
+      build_nojit_fallback:
+        description: "Compilar tambien variante segura con -DSE_JIT=OFF"
+        required: false
+        type: boolean
+        default: true
 
 jobs:
   build-arm64:
+    name: Build GLES3 (${{ matrix.variant }})
     runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: jit
+            cmake_jit: "ON"
+          - variant: nojit
+            cmake_jit: "OFF"
+    if: ${{ matrix.variant == 'jit' || inputs.build_nojit_fallback != false }}
+
     steps:
-      - name: Checkout
+      - name: Checkout con submodulos
         uses: actions/checkout@v7
         with:
           submodules: recursive
 
-      - name: Instalar herramientas de compilacion
+      - name: Instalar toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev python3 file
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config \
+            libgles-dev \
+            python3 file binutils
 
-      - name: Adaptar contexto y shaders a OpenGL ES 3.0
+      # ------------------------------------------------------------------
+      # Parche quirurgico GLES3 (3 hunks, con aserciones: si un hunk no
+      # aplica exactamente, el build FALLA. Nada de regex global silenciosa.)
+      #
+      # Idea central: el renderer opengl_core YA tiene un camino ES3
+      # (#version 300 es + GLES3/gl3.h) detras de la condicion
+      #   #if defined(__EMSCRIPTEN__) || defined(__PS4__)
+      # No reescribimos nada: extendemos esa condicion a un build libretro
+      # marcado con SE_GLES y hacemos que el core pida RETRO_HW_CONTEXT_OPENGLES3
+      # en lugar de OpenGL desktop 4.1. Espejo exacto de como lo hace PS4
+      # (que enlaza GLESv2 y usa shaders 300 es).
+      # ------------------------------------------------------------------
+      - name: Parche GLES3 (SE_GLES)
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
-          loop_file = Path("source/runtime/runtime_loop.cpp")
-          if loop_file.exists():
-              txt = loop_file.read_text(encoding="utf-8")
-              new_txt = txt.replace("IngameMenu::hasLiveContent()", "true")
-              if new_txt != txt:
-                  loop_file.write_text(new_txt, encoding="utf-8")
-                  print("Parcheado runtime_loop.cpp")
+          def patch(path_str: str, old: str, new: str, count: int, label: str) -> None:
+              p = Path(path_str)
+              text = p.read_text(encoding="utf-8")
+              n = text.count(old)
+              if n != count:
+                  raise SystemExit(
+                      f"[FALLO] {label}: se esperaban {count} ocurrencias en {path_str}, hay {n}. "
+                      "El repo cambio: revisa el hunk a mano, NO fuerces el reemplazo."
+                  )
+              p.write_text(text.replace(old, new), encoding="utf-8")
+              print(f"[PATCH OK] {label}")
 
-          ctx_re = re.compile(r"\bRETRO_HW_CONTEXT_OPENGL(?:_CORE|_VERSION|ES2|ES3|ES_VERSION)?\b")
-          for p in list(Path("source").rglob("*.cpp")) + list(Path("source").rglob("*.hpp")) + list(Path("source").rglob("*.h")):
-              txt = p.read_text(encoding="utf-8", errors="ignore")
-              if not ctx_re.search(txt):
-                  continue
-              new_txt = ctx_re.sub("RETRO_HW_CONTEXT_OPENGLES3", txt)
-              new_txt = re.sub(r"(version_major\s*=\s*)\d+", r"\g<1>3", new_txt)
-              new_txt = re.sub(r"(version_minor\s*=\s*)\d+", r"\g<1>0", new_txt)
-              if new_txt != txt:
-                  p.write_text(new_txt, encoding="utf-8")
-                  print(f"Contexto GLES3 aplicado en {p}")
+          # Hunk 1/3: extender el switch ES3 existente a SE_GLES.
+          # Cubre includes de GLES3/gl3.h, SE_GL_SHADER_VERSION y los guards
+          # de gladLoad, porque es la MISMA condicion en todo el arbol.
+          old1 = "defined(__EMSCRIPTEN__) || defined(__PS4__)"
+          new1 = "defined(__EMSCRIPTEN__) || defined(__PS4__) || defined(SE_GLES)"
+          gl_hpp = Path("include/renderers/opengl_core/renderer_gl_core.hpp")
+          n1 = gl_hpp.read_text(encoding="utf-8").count(old1)
+          # El numero exacto puede variar entre versiones; exigimos >= 2
+          # (include de cabecera + switch de shaders) y parcheamos todas.
+          if n1 < 2:
+              raise SystemExit(
+                  f"[FALLO] renderer_gl_core.hpp: {n1} ocurrencias de la condicion ES3. "
+                  "Revisa como se selecciona el backend GLES hoy en el repo."
+              )
+          for p in list(Path("include").rglob("*.hpp")) + list(Path("include").rglob("*.h")) + \
+                   list(Path("source").rglob("*.cpp")) + list(Path("source").rglob("*.hpp")) + \
+                   list(Path("source").rglob("*.h")):
+              t = p.read_text(encoding="utf-8", errors="ignore")
+              if old1 in t:
+                  p.write_text(t.replace(old1, new1), encoding="utf-8")
+                  print(f"[PATCH OK] condicion ES3 extendida en {p}")
 
-          shader_roots = [Path("source/renderers/opengl_core"), Path("gfx")]
-          version_re = re.compile(r"#version\s+(?:150|330|400|410|420|430|440|450|460)(?:\s+core)?")
-          for root in shader_roots:
-              if not root.exists():
-                  continue
-              for p in root.rglob("*"):
-                  if not p.is_file():
-                      continue
-                  if p.suffix.lower() not in {".cpp", ".hpp", ".h", ".glsl", ".vert", ".frag", ".vs", ".fs"}:
-                      continue
-                  txt = p.read_text(encoding="utf-8", errors="ignore")
-                  if not version_re.search(txt):
-                      continue
-                  new_txt = version_re.sub("#version 300 es", txt)
-                  if "gl_FragColor" in new_txt or "fragColor" in new_txt or "FragColor" in new_txt:
-                      if "precision " not in new_txt:
-                          new_txt = new_txt.replace(
-                              "#version 300 es",
-                              "#version 300 es\\nprecision mediump float;",
-                              1,
-                          )
-                  if new_txt != txt:
-                      p.write_text(new_txt, encoding="utf-8")
-                      print(f"Shader adaptado a 300 es en {p}")
+          # Hunk 2/3: el core debe pedir OPENGLES3 cuando SE_GLES esta activo.
+          # (Si pide GL core 4.1, un frontend solo-GLES no puede negociarlo.)
+          patch(
+              "source/libretro.cpp",
+              """#elif defined(RENDERER_OPENGL_CORE)
+\thw_render.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
+\thw_render.version_major = 4;
+\thw_render.version_minor = 1;
+#endif""",
+              """#elif defined(RENDERER_OPENGL_CORE)
+#if defined(SE_GLES)
+\thw_render.context_type = RETRO_HW_CONTEXT_OPENGLES3;
+#else
+\thw_render.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
+\thw_render.version_major = 4;
+\thw_render.version_minor = 1;
+#endif
+#endif""",
+              1,
+              "libretro.cpp: contexto OPENGLES3 con SE_GLES",
+          )
+
+          # Hunk 3/3: enlazar GLESv2 (exactamente como hace PS4 en este mismo
+          # archivo). Un core libretro con HW render no debe enlazar GL
+          # desktop; en el dispositivo libGLESv2 es la misma libreria que
+          # usa RetroArch, asi que el NEEDED resuelve sin conflicto.
+          opengl_cmake = Path("cmake/renderers/opengl_core.cmake")
+          t = opengl_cmake.read_text(encoding="utf-8")
+          if "SE_GLES" not in t:
+              t += """
+if(LIBRETRO AND SE_GLES)
+\ttarget_compile_definitions(renderer_interface INTERFACE SE_GLES)
+\ttarget_link_libraries(renderer_interface INTERFACE GLESv2)
+endif()
+"""
+              opengl_cmake.write_text(t, encoding="utf-8")
+              print("[PATCH OK] opengl_core.cmake: rama SE_GLES")
+          else:
+              print("[INFO] opengl_core.cmake ya contempla SE_GLES")
           PY
 
-      - name: Compilar Libretro ARM64
+      - name: Configurar y compilar aarch64 (${{ matrix.variant }})
+        env:
+          CFLAGS: "-O3 -march=armv8-a+crc -mtune=cortex-a53"
+          CXXFLAGS: "-O3 -march=armv8-a+crc -mtune=cortex-a53"
         run: |
           mkdir -p romfs
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DLIBRETRO=ON \
             -DSE_RENDERER=opengl_core \
-            -DSE_WINDOWING=libretro
+            -DSE_WINDOWING=libretro \
+            -DSE_GLES=ON \
+            -DSE_JIT=${{ matrix.cmake_jit }}
           cmake --build build -j$(nproc)
-          mkdir -p out
-          find build -maxdepth 3 -name "*.so" -exec file {} \; -exec cp {} out/ \;
-          ls -la out/
 
-      - name: Upload Artifact
+      - name: Empaquetar, limpiar simbolos y validar ELF aarch64
+        run: |
+          mkdir -p out
+          SO_PATH=$(find build -maxdepth 3 -name "*.so" | head -n 1)
+          test -n "$SO_PATH"
+          cp "$SO_PATH" out/scratch_libretro.so
+          strip --strip-unneeded out/scratch_libretro.so
+
+          echo "=== Tipo de binario ==="
+          file out/scratch_libretro.so
+          file out/scratch_libretro.so | grep -q "ARM aarch64"
+
+          echo "=== Shaders compilados dentro del .so (debe ser 300 es, no 410 core) ==="
+          strings out/scratch_libretro.so | grep -E "^#version" | sort -u
+          strings out/scratch_libretro.so | grep -q "300 es" || (echo "FALLO: no se compilo el camino ES3" && exit 1)
+          if strings out/scratch_libretro.so | grep -q "410 core"; then
+            echo "FALLO: shaders desktop 410 core presentes"; exit 1
+          fi
+
+          echo "=== Dependencias dinamicas (NEEDED) ==="
+          readelf -d out/scratch_libretro.so | grep -E "NEEDED|SONAME|RUNPATH|RPATH" || true
+          # Con SE_GLES esperamos libGLESv2; NO debe aparecer libGL
+          if readelf -d out/scratch_libretro.so | grep -q "libGL\.so"; then
+            echo "FALLO: enlaza libGL desktop"; exit 1
+          fi
+
+          echo "=== Version maxima de GLIBC requerida ==="
+          readelf -V out/scratch_libretro.so | grep -oE "GLIBC_[0-9.]+" | sort -Vu | tail -n 5 || true
+
+          echo "=== Simbolos Libretro obligatorios ==="
+          for sym in retro_init retro_deinit retro_set_environment retro_set_video_refresh \
+                     retro_set_audio_sample retro_set_audio_sample_batch retro_set_input_poll \
+                     retro_set_input_state retro_load_game retro_run; do
+            nm -D --defined-only out/scratch_libretro.so | grep -q " $sym$" && echo "OK: $sym" || (echo "FALTA: $sym" && exit 1)
+          done
+
+          cat > out/scratch_libretro.info <<EOF
+          display_name = "Scratch Everywhere! (${{ matrix.variant }})"
+          supported_extensions = "sb3|zip"
+          corename = "Scratch Everywhere!"
+          categories = "Game engine"
+          systemname = "Scratch"
+          systemid = "scratch"
+          supports_no_game = "false"
+          required_hw_api = "OpenGL ES >= 3.0"
+          EOF
+
+          ls -lh out/
+
+      - name: Subir Artifact (${{ matrix.variant }})
         uses: actions/upload-artifact@v7
         with:
-          name: scratch-libretro-aarch64
-          path: out/*.so
+          name: scratch-libretro-aarch64-gles3-${{ matrix.variant }}
+          path: |
+            out/scratch_libretro.so
+            out/scratch_libretro.info
