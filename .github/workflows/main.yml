@@ -31,12 +31,12 @@ jobs:
                   loop_file.write_text(new_txt, encoding="utf-8")
                   print("Parcheado runtime_loop.cpp")
 
+          ctx_re = re.compile(r"\bRETRO_HW_CONTEXT_OPENGL(?:_CORE|_VERSION|ES2|ES3|ES_VERSION)?\b")
           for p in list(Path("source").rglob("*.cpp")) + list(Path("source").rglob("*.hpp")) + list(Path("source").rglob("*.h")):
               txt = p.read_text(encoding="utf-8", errors="ignore")
-              if "RETRO_HW_CONTEXT_OPENGL" not in txt:
+              if not ctx_re.search(txt):
                   continue
-              new_txt = txt.replace("RETRO_HW_CONTEXT_OPENGL_CORE", "RETRO_HW_CONTEXT_OPENGLES3")
-              new_txt = new_txt.replace("RETRO_HW_CONTEXT_OPENGL", "RETRO_HW_CONTEXT_OPENGLES3")
+              new_txt = ctx_re.sub("RETRO_HW_CONTEXT_OPENGLES3", txt)
               new_txt = re.sub(r"(version_major\s*=\s*)\d+", r"\g<1>3", new_txt)
               new_txt = re.sub(r"(version_minor\s*=\s*)\d+", r"\g<1>0", new_txt)
               if new_txt != txt:
