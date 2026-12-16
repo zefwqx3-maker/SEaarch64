@@ -1,0 +1,38 @@
+name: Build Libretro aarch64
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Instalar compilador aarch64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config gcc-aarch64-linux-gnu g++-aarch64-linux-gnu file
+
+      - name: Mostrar flags de nightly-libretro.yml
+        run: cat .github/workflows/nightly-libretro.yml
+
+      - name: Compilar aarch64
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=Linux \
+            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
+            -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++
+          cmake --build build -j$(nproc)
+          mkdir -p out
+          find build -name "*.so" -exec file {} \; -exec cp {} out/ \;
+
+      - name: Subir binario
+        uses: actions/upload-artifact@v4
+        with:
+          name: scratch-libretro-aarch64
+          path: out/*.so
