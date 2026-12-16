@@ -4,35 +4,32 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  build-arm64:
+    runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Create romfs directory
+        run: mkdir -p romfs
+
+      - name: Build and Export (native ARM64)
+        uses: docker/build-push-action@v5
         with:
-          submodules: recursive
+          context: .
+          file: docker/Dockerfile.libretro
+          target: exporter
+          outputs: type=local,dest=out
 
-      - name: Instalar compilador aarch64 y dependencias
+      - name: Verificar arquitectura ARM64
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config libdbus-1-dev gcc-aarch64-linux-gnu g++-aarch64-linux-gnu file
+          ls -la out/
+          file out/*.so
 
-      - name: Compilar aarch64 con las flags de nightly-libretro.yml
-        run: |
-          cat .github/workflows/nightly-libretro.yml
-          EXTRA_FLAGS=$(grep -oE '\-D[A-Za-z0-9_]+=[A-Za-z0-9_./:-]+' .github/workflows/nightly-libretro.yml | grep -vE 'CMAKE_(C|CXX)_COMPILER|CMAKE_SYSTEM_' | tr '\n' ' ')
-          echo "Flags detectadas: $EXTRA_FLAGS"
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_SYSTEM_NAME=Linux \
-            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-            -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc \
-            -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
-            $EXTRA_FLAGS
-          cmake --build build -j$(nproc)
-          mkdir -p out
-          find build -name "*.so" -exec file {} \; -exec cp {} out/ \;
-
-      - name: Subir binario
+      - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: scratch-libretro-aarch64
