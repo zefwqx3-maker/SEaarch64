@@ -1,4 +1,4 @@
-name: Build Libretro aarch64
+name: Build Libretro aarch64 (GLES3)
 
 on:
   workflow_dispatch:
@@ -17,12 +17,60 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build pkg-config libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev python3 file
 
-      - name: Parchear para OpenGL ES 3 y compilar ARM64
+      - name: Adaptar contexto y shaders a OpenGL ES 3.0
         run: |
-          sed -i 's/IngameMenu::hasLiveContent()/true/g' source/runtime/runtime_loop.cpp
-          grep -rn "RETRO_HW_CONTEXT" source/
-          sed -i 's/RETRO_HW_CONTEXT_OPENGL_CORE/RETRO_HW_CONTEXT_OPENGLES3/g' source/libretro.cpp source/platforms/libretro/*.cpp source/windowing/libretro/*.cpp 2>/dev/null || true
-          sed -i 's/RETRO_HW_CONTEXT_OPENGL/RETRO_HW_CONTEXT_OPENGLES3/g' source/libretro.cpp source/platforms/libretro/*.cpp source/windowing/libretro/*.cpp 2>/dev/null || true
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          loop_file = Path("source/runtime/runtime_loop.cpp")
+          if loop_file.exists():
+              txt = loop_file.read_text(encoding="utf-8")
+              new_txt = txt.replace("IngameMenu::hasLiveContent()", "true")
+              if new_txt != txt:
+                  loop_file.write_text(new_txt, encoding="utf-8")
+                  print("Parcheado runtime_loop.cpp")
+
+          for p in list(Path("source").rglob("*.cpp")) + list(Path("source").rglob("*.hpp")) + list(Path("source").rglob("*.h")):
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              if "RETRO_HW_CONTEXT_OPENGL" not in txt:
+                  continue
+              new_txt = txt.replace("RETRO_HW_CONTEXT_OPENGL_CORE", "RETRO_HW_CONTEXT_OPENGLES3")
+              new_txt = new_txt.replace("RETRO_HW_CONTEXT_OPENGL", "RETRO_HW_CONTEXT_OPENGLES3")
+              new_txt = re.sub(r"(version_major\s*=\s*)\d+", r"\g<1>3", new_txt)
+              new_txt = re.sub(r"(version_minor\s*=\s*)\d+", r"\g<1>0", new_txt)
+              if new_txt != txt:
+                  p.write_text(new_txt, encoding="utf-8")
+                  print(f"Contexto GLES3 aplicado en {p}")
+
+          shader_roots = [Path("source/renderers/opengl_core"), Path("gfx")]
+          version_re = re.compile(r"#version\s+(?:150|330|400|410|420|430|440|450|460)(?:\s+core)?")
+          for root in shader_roots:
+              if not root.exists():
+                  continue
+              for p in root.rglob("*"):
+                  if not p.is_file():
+                      continue
+                  if p.suffix.lower() not in {".cpp", ".hpp", ".h", ".glsl", ".vert", ".frag", ".vs", ".fs"}:
+                      continue
+                  txt = p.read_text(encoding="utf-8", errors="ignore")
+                  if not version_re.search(txt):
+                      continue
+                  new_txt = version_re.sub("#version 300 es", txt)
+                  if "gl_FragColor" in new_txt or "fragColor" in new_txt or "FragColor" in new_txt:
+                      if "precision " not in new_txt:
+                          new_txt = new_txt.replace(
+                              "#version 300 es",
+                              "#version 300 es\\nprecision mediump float;",
+                              1,
+                          )
+                  if new_txt != txt:
+                      p.write_text(new_txt, encoding="utf-8")
+                      print(f"Shader adaptado a 300 es en {p}")
+          PY
+
+      - name: Compilar Libretro ARM64
+        run: |
           mkdir -p romfs
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
