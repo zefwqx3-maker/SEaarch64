@@ -9,25 +9,26 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Create romfs directory
-        run: mkdir -p romfs
-
-      - name: Build and Export (native ARM64)
-        uses: docker/build-push-action@v5
         with:
-          context: .
-          file: docker/Dockerfile.libretro
-          target: exporter
-          outputs: type=local,dest=out
+          submodules: recursive
 
-      - name: Verificar arquitectura ARM64
+      - name: Instalar herramientas de compilacion
         run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev python3 file
+
+      - name: Compilar Libretro ARM64
+        run: |
+          mkdir -p romfs
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLIBRETRO=ON \
+            -DSE_RENDERER=opengl_core \
+            -DSE_WINDOWING=libretro
+          cmake --build build -j$(nproc)
+          mkdir -p out
+          find build -maxdepth 3 -name "*.so" -exec file {} \; -exec cp {} out/ \;
           ls -la out/
-          file out/*.so
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
