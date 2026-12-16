@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -17,8 +17,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build pkg-config libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev python3 file
 
-      - name: Compilar Libretro ARM64
+      - name: Parchear IngameMenu en runtime_loop.cpp y compilar ARM64
         run: |
+          sed -i 's/IngameMenu::hasLiveContent()/true/g' source/runtime/runtime_loop.cpp
           mkdir -p romfs
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -31,7 +32,7 @@ jobs:
           ls -la out/
 
       - name: Upload Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: scratch-libretro-aarch64
           path: out/*.so
