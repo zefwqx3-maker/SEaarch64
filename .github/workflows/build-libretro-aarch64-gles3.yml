@@ -1,4 +1,3 @@
-
 name: Build Libretro aarch64 (GLES3 / muOS RG35XX 2024)
 
 on:
