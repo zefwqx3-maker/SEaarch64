@@ -1,3 +1,4 @@
+
 name: Build Libretro aarch64 (GLES3 / muOS RG35XX 2024)
 
 on:
@@ -10,7 +11,7 @@ on:
         default: true
 
 env:
-  # Pinnear el catalogo para builds reproducibles (ajustar al subir upstream)
+  # Pinnear el catalogo para builds reproducibles
   CATALOG_BOOTSTRAP_VERSION: nightly
   CLB_UPDATE: NEVER
 
@@ -18,6 +19,7 @@ jobs:
   build-arm64:
     name: Build (${{ matrix.variant }})
     runs-on: ubuntu-24.04-arm
+
     strategy:
       fail-fast: false
       matrix:
@@ -26,25 +28,35 @@ jobs:
             cmake_jit: "ON"
           - variant: nojit
             cmake_jit: "OFF"
-    if: ${{ matrix.variant == 'jit' || inputs.build_nojit_fallback }}
 
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout
+        if: ${{ matrix.variant == 'jit' || inputs.build_nojit_fallback }}
+        uses: actions/checkout@v7
 
       - name: Instalar toolchain
+        if: ${{ matrix.variant == 'jit' || inputs.build_nojit_fallback }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config python3 file binutils
-          # A proposito NO se instala libgl1-mesa-dev: si CMake encuentra GL
-          # de escritorio, el .so podria enlazarse a el. Todo GL debe resolverse
-          # via get_proc_address (GLAD) sin NEEDED de libGL.
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config python3 file binutils
+
+          # No instalar libgl1-mesa-dev.
+          # Todo GL debe resolverse mediante get_proc_address (GLAD).
 
       - name: Parche dirigido - contexto HW GLES3 (source/libretro.cpp)
+        if: ${{ matrix.variant == 'jit' || inputs.build_nojit_fallback }}
         run: |
           python3 - <<'PY'
           from pathlib import Path
+
           p = Path("source/libretro.cpp")
+
+          if not p.exists():
+              raise SystemExit("[FALLO] No existe source/libretro.cpp")
+
           s = p.read_text(encoding="utf-8")
+
           old = """#ifdef RENDERER_OPENGL
               hw_render.context_type = RETRO_HW_CONTEXT_OPENGL;
           #elif defined(RENDERER_OPENGL_CORE)
@@ -52,47 +64,75 @@ jobs:
               hw_render.version_major = 4;
               hw_render.version_minor = 1;
           #endif"""
+
           new = """hw_render.context_type = RETRO_HW_CONTEXT_OPENGLES3;
               hw_render.version_major = 3;
               hw_render.version_minor = 0;"""
+
           if "RETRO_HW_CONTEXT_OPENGLES3" in s:
-              print("[OK] ya pide OPENGLES3")
+              print("[OK] Ya pide OPENGLES3")
+
           elif old in s:
               p.write_text(s.replace(old, new), encoding="utf-8")
-              print("[PATCH] contexto HW -> RETRO_HW_CONTEXT_OPENGLES3 3.0")
+              print("[PATCH] Contexto HW -> OPENGLES3 3.0")
+
           else:
-              raise SystemExit("init_hw_context() no coincide con lo esperado; revisar a mano")
+              raise SystemExit(
+                  "init_hw_context() no coincide con lo esperado; revisar a mano"
+              )
           PY
 
       - name: Parche conocido de compilacion libretro (menu ingame)
+        if: ${{ matrix.variant == 'jit' || inputs.build_nojit_fallback }}
         run: |
           python3 - <<'PY'
           from pathlib import Path
+
           p = Path("source/runtime/runtime_loop.cpp")
+
           if p.exists():
               s = p.read_text(encoding="utf-8")
+
               if "IngameMenu::hasLiveContent()" in s:
-                  p.write_text(s.replace("IngameMenu::hasLiveContent()", "true"), encoding="utf-8")
+                  p.write_text(
+                      s.replace("IngameMenu::hasLiveContent()", "true"),
+                      encoding="utf-8"
+                  )
                   print("[PATCH] hasLiveContent -> true")
+              else:
+                  print("[INFO] hasLiveContent no encontrado")
+          else:
+              print("[INFO] runtime_loop.cpp no existe")
           PY
 
       - name: GLES-ificar shaders (opengl_core + gfx/ingame)
+        if: ${{ matrix.variant == 'jit' || inputs.build_nojit_fallback }}
         run: |
           python3 - <<'PY'
-          # ...mantener aqui tu script de shaders (paso 4 original)...
-          # Es la pieza heuristica; vigilar el log de cuantos archivos toco.
+          # MANTENER AQUI EL SCRIPT DE SHADERS DEL PASO 4 ORIGINAL.
+          # Esta es la pieza heuristica.
+          # Vigilar en el log cuantos archivos modifica.
           PY
 
       - name: Neutralizar llamadas desktop GL ausentes en GLES3
+        if: ${{ matrix.variant == 'jit' || inputs.build_nojit_fallback }}
         run: |
           python3 - <<'PY'
-          # ...mantener aqui tu paso 5 original (glPolygonMode, glClampColor,
-          # GL_UNSIGNED_INT_8_8_8_8_REV). Correcto en little-endian.
+          # MANTENER AQUI EL PASO 5 ORIGINAL:
+          # glPolygonMode
+          # glClampColor
+          # GL_UNSIGNED_INT_8_8_8_8_REV
+          #
+          # Correcto en little-endian.
           PY
 
       - name: Configurar (descarga catalogo y dependencias)
+        if: ${{ matrix.variant == 'jit' || inputs.build_nojit_fallback }}
         run: |
+          set -e
+
           mkdir -p romfs
+
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DLIBRETRO=ON \
@@ -103,53 +143,103 @@ jobs:
             -DSE_STATIC_LIBSTDCPP=ON
 
       - name: GATE - Verificar que GLAD es GLES y no GL desktop
+        if: ${{ matrix.variant == 'jit' || inputs.build_nojit_fallback }}
         run: |
           CACHE_DIR="$HOME/.cache/catalog"
+
           echo "=== Receta GLAD en el catalogo ==="
-          grep -rniE "glad" "$CACHE_DIR" | grep -iE "api|gl:core|gles" || true
-          if grep -rniE "glad" "$CACHE_DIR" | grep -qE "gl:core|--api[= ]gl([ =\"]|$)|api=gl"; then
-            echo "::error:: GLAD generado para GL desktop. Parchear la receta a gles2=3.0; de lo contrario el .so morira en runtime."
-            exit 1
+
+          if [ -d "$CACHE_DIR" ]; then
+            grep -rniE "glad" "$CACHE_DIR" | grep -iE "api|gl:core|gles" || true
+
+            if grep -rniE "glad" "$CACHE_DIR" | grep -qE 'gl:core|--api[= ]gl([ ="]|$)|api=gl'; then
+              echo "::error:: GLAD generado para GL desktop."
+              echo "Parchear la receta a gles2=3.0."
+              exit 1
+            fi
+          else
+            echo "::warning:: No se encontro el cache del catalogo."
           fi
+
           echo "=== El renderer no debe invocar gladLoadGL de escritorio ==="
-          if grep -rnE "gladLoadGL\b" source/ ; then
-            echo "::error:: Renderer usa gladLoadGL (desktop). Requiere gladLoadGLES2 / GLAD gles2."
+
+          if grep -rnE "gladLoadGL\b" source/; then
+            echo "::error:: Renderer usa gladLoadGL (desktop)."
+            echo "Requiere gladLoadGLES2 / GLAD gles2."
             exit 1
           fi
 
       - name: Compilar
+        if: ${{ matrix.variant == 'jit' || inputs.build_nojit_fallback }}
         env:
-          # SIN -fvisibility=hidden: ocultaria retro_init/retro_run/etc.
+          # SIN -fvisibility=hidden:
+          # ocultaria retro_init/retro_run/etc.
           CFLAGS: "-O3 -march=armv8-a+crc -mtune=cortex-a53"
           CXXFLAGS: "-O3 -march=armv8-a+crc -mtune=cortex-a53"
-        run: cmake --build build -j"$(nproc)"
+        run: |
+          set -e
+          cmake --build build -j"$(nproc)"
 
       - name: Empaquetar, limpiar simbolos y validar ELF
+        if: ${{ matrix.variant == 'jit' || inputs.build_nojit_fallback }}
         run: |
+          set -e
+
           mkdir -p out
-          SO_PATH=$(find build -maxdepth 2 -name "scratch-pc.so" -o -maxdepth 2 -name "*.so" | head -n 1)
-          test -n "$SO_PATH"
+
+          SO_PATH=$(find build -maxdepth 3 -type f \
+            \( -name "scratch-pc.so" -o -name "*.so" \) | head -n 1)
+
+          if [ -z "$SO_PATH" ]; then
+            echo "::error:: No se encontro ningun archivo .so"
+            exit 1
+          fi
+
+          echo "Binario encontrado: $SO_PATH"
+
           cp "$SO_PATH" out/scratch_libretro.so
+
           strip --strip-unneeded out/scratch_libretro.so
 
           echo "=== Tipo de binario ==="
+
           file out/scratch_libretro.so
+
           readelf -h out/scratch_libretro.so | grep -q "AArch64"
 
           echo "=== Dependencias (no debe haber libGL/libGLX/libOpenGL) ==="
-          readelf -d out/scratch_libretro.so | grep NEEDED
+
+          readelf -d out/scratch_libretro.so | grep NEEDED || true
+
           if readelf -d out/scratch_libretro.so | grep -qE "libGL\.|libGLX|libOpenGL"; then
-            echo "::error:: Dependencia de GL desktop detectada"; exit 1
+            echo "::error:: Dependencia de GL desktop detectada"
+            exit 1
           fi
 
           echo "=== Simbolos libretro exportados ==="
-          for sym in retro_init retro_deinit retro_api_version retro_set_environment \
-                     retro_get_system_info retro_load_game retro_run retro_unload_game; do
-            nm -D --defined-only out/scratch_libretro.so | grep -q " $sym$" && echo "OK: $sym" || { echo "FALTA: $sym"; exit 1; }
+
+          for sym in \
+            retro_init \
+            retro_deinit \
+            retro_api_version \
+            retro_set_environment \
+            retro_get_system_info \
+            retro_load_game \
+            retro_run \
+            retro_unload_game
+          do
+            if nm -D --defined-only out/scratch_libretro.so | grep -q " $sym$"; then
+              echo "OK: $sym"
+            else
+              echo "FALTA: $sym"
+              exit 1
+            fi
           done
 
           echo "=== Version GLIBC requerida (target muOS >= 2.39 ok) ==="
-          readelf -V out/scratch_libretro.so | grep -oE "GLIBC_[0-9.]+" | sort -Vu | tail -n 3 || true
+
+          readelf -V out/scratch_libretro.so | \
+            grep -oE "GLIBC_[0-9.]+" | sort -Vu | tail -n 3 || true
 
           cat > out/scratch_libretro.info <<'EOF'
           display_name = "Scratch Everywhere! (${{ matrix.variant }})"
@@ -162,12 +252,15 @@ jobs:
           required_hw_api = "OpenGL ES >= 3.0"
           EOF
 
+          echo "=== Archivos finales ==="
           ls -lh out/
 
       - name: Subir artifact (${{ matrix.variant }})
+        if: ${{ matrix.variant == 'jit' || inputs.build_nojit_fallback }}
         uses: actions/upload-artifact@v7
         with:
           name: scratch-libretro-aarch64-gles3-${{ matrix.variant }}
           path: |
             out/scratch_libretro.so
             out/scratch_libretro.info
+          if-no-files-found: error
