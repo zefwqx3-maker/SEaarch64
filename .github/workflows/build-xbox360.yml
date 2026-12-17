@@ -6,21 +6,34 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v6
 
-      - name: Build Docker image
-        run: docker build -f RUTA_AL_DOCKERFILE -t se-xbox360 .
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
 
-      - name: Compile Scratch Everywhere for Xbox 360
+      - name: Build and export Xbox 360 files
         run: |
-          docker run --rm -v "${{ github.workspace }}:/work" -w /work se-xbox360 \
-            bash -lc "COMANDO_DE_BUILD_DEL_REPO"
+          DOCKERFILE=$(find . -name "Dockerfile.xbox360" -print -quit)
+          if [ -z "$DOCKERFILE" ]; then
+            echo "No se encontró Dockerfile.xbox360 en el repositorio"
+            exit 1
+          fi
+          echo "Usando: $DOCKERFILE"
+
+          docker buildx build \
+            -f "$DOCKERFILE" \
+            --target exporter \
+            --build-arg JOBS=$(nproc) \
+            --cache-from type=gha \
+            --cache-to type=gha,mode=max \
+            --output type=local,dest=out \
+            .
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: scratch-everywhere-xbox360
-          path: |
-            **/*.xex
-            **/*.elf
+          name: scratch-xbox360
+          path: out/
