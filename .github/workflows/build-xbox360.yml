@@ -1,0 +1,26 @@
+name: Build Xbox 360
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -f RUTA_AL_DOCKERFILE -t se-xbox360 .
+
+      - name: Compile Scratch Everywhere for Xbox 360
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work se-xbox360 \
+            bash -lc "COMANDO_DE_BUILD_DEL_REPO"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: scratch-everywhere-xbox360
+          path: |
+            **/*.xex
+            **/*.elf
